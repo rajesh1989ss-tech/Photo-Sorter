@@ -1981,9 +1981,36 @@ function doInstall(){
     ev.userChoice.then(function(r){
       if(r&&r.outcome!=='accepted')toast('Install dismissed');
       if(currentView==='settings')renderInstallCard();});}
+function browserInfo(){
+  var ua=navigator.userAgent||'';
+  var b={ua:ua,
+    samsung:/SamsungBrowser/i.test(ua),
+    firefox:/Firefox|FxiOS/i.test(ua),
+    edge:/EdgA?\//i.test(ua),
+    opera:/OPR\/|Opera/i.test(ua),
+    ios:/iPhone|iPad|iPod/i.test(ua),
+    android:/Android/i.test(ua)};
+  /* An in-app browser (a link opened inside WhatsApp, Gmail, Telegram…) is an
+     Android WebView. It renders the page perfectly but cannot install anything. */
+  b.webview=/;\s*wv[;)]/i.test(ua)||/\bwv\b/.test(ua)||
+    (b.android&&/Version\/[\d.]+/.test(ua)&&/Chrome/.test(ua));
+  b.chrome=/Chrome|CriOS/i.test(ua)&&!b.samsung&&!b.edge&&!b.opera&&!b.firefox;
+  b.name=b.samsung?'Samsung Internet':b.firefox?'Firefox':b.edge?'Edge':
+         b.opera?'Opera':b.chrome?'Chrome':'this browser';
+  b.canInstall=(b.chrome||b.samsung||b.edge)&&!b.webview;
+  return b;}
 function installChecks(){
   var rows=[];
   function add(ok,name,hint){rows.push({ok:!!ok,name:name,hint:hint||''});}
+  var bi=browserInfo();
+  add(!bi.webview,'Opened in a real browser',
+    bi.webview?'This looks like a browser running inside another app — a link tapped in WhatsApp, Gmail or Telegram. It shows pages fine but can never install one. Tap the ⋮ menu and choose "Open in Chrome", then try again.'
+      :bi.name);
+  add(bi.canInstall,'This browser can install web apps',
+    bi.canInstall?bi.name+' supports it'
+      :(bi.firefox?'Firefox on Android does not install web apps. Open the same link in Chrome.'
+        :(bi.ios?'On iPhone or iPad use Share → Add to Home Screen instead; there is no Install button.'
+          :bi.name+' may not support installing. Try Chrome.')));
   var secure=(location.protocol==='https:')||location.hostname==='localhost'||location.hostname==='127.0.0.1';
   add(secure,'Served over https',secure?location.origin:
     'The address bar says '+location.protocol+'//… — Chrome can only install a page served over https. A file opened from the phone\u2019s own storage can never be installed, however good the app is. Upload the folder to GitHub Pages and open that link instead.');
@@ -2002,6 +2029,9 @@ function installChecks(){
           'Opens in its own window','display: '+(m.display||'missing'));
         add(m.start_url,'Has a start address',m.start_url||'missing');
         add(m.prefer_related_applications!==true,'Not redirecting to a Play Store app','');
+        add(!!m.id,'Has its own identity',
+          m.id?'id: '+m.id+' — keeps it separate from your other apps on this address'
+            :'No id set. If you already installed another app from this same github.io address, Chrome can treat them as one and refuse the second install.');
         var icons=m.icons||[];
         function hasSize(px){return icons.some(function(i){
           return String(i.sizes||'').split(/\s+/).indexOf(px+'x'+px)>-1;});}
@@ -2055,10 +2085,14 @@ function renderInstallCard(){
   el.innerHTML='<div class="card"><h2>Install on this device</h2>'+
     '<p class="muted" style="margin-top:-6px;font-size:13px">Installing gives it a home-screen icon, a full screen with no address bar, and it keeps working with no signal. If Chrome is only offering "Add shortcut", something below is red.</p>'+
     '<div class="row"><button class="btn" id="icInstall"'+(deferredInstall?'':' disabled')+'>⤓ Install app</button>'+
-    '<button class="btn ghost sm" id="icRecheck">Re-check</button></div>'+
+    '<button class="btn ghost sm" id="icRecheck">Re-check</button>'+
+    '<button class="btn ghost sm" id="icCopy">Copy this report</button>'+
+    '<button class="btn ghost sm" id="icReset">Clear offline cache</button></div>'+
     '<div id="icList" style="margin-top:14px" class="muted">checking…</div></div>';
   document.getElementById('icInstall').onclick=doInstall;
   document.getElementById('icRecheck').onclick=renderInstallCard;
+  document.getElementById('icCopy').onclick=copyInstallReport;
+  document.getElementById('icReset').onclick=resetOfflineCache;
   installChecks().then(function(rows){
     var el2=document.getElementById('icList');if(!el2)return;
     el2.innerHTML=rows.map(function(r){
@@ -2067,6 +2101,41 @@ function renderInstallCard(){
         '<span style="flex:1"><b style="color:var(--txt);font-weight:600">'+esc(r.name)+'</b>'+
         (r.hint?'<div style="font-size:12px;margin-top:1px">'+esc(r.hint)+'</div>':'')+'</span></div>';}).join('');
   },function(){var e2=document.getElementById('icList');if(e2)e2.textContent='The check could not finish.';});}
+
+function installReportText(){
+  return installChecks().then(function(rows){
+    var link=document.querySelector('link[rel="manifest"]');
+    return['Photo Sorter — install check',
+      'page:      '+location.href,
+      'manifest:  '+(link?link.href:'none linked'),
+      'browser:   '+navigator.userAgent,
+      'installed: '+isStandalone(),
+      'offered:   '+(!!deferredInstall),
+      ''].concat(rows.map(function(r){
+        return(r.ok?'[ok] ':'[NO] ')+r.name+(r.hint?'  —  '+r.hint:'');})).join('\n');});}
+function copyInstallReport(){
+  installReportText().then(function(txt){
+    function fallback(){
+      modal('<h2>Install check</h2><p class="muted" style="margin-top:-6px;font-size:13px">Press and hold to select all of this, then copy it.</p>'+
+        '<textarea id="icTxt" style="min-height:220px;font-family:ui-monospace,monospace;font-size:11.5px"></textarea>'+
+        '<div class="row" style="margin-top:12px"><button class="btn" id="icTxtX">Close</button></div>',
+      function(){var t=document.getElementById('icTxt');t.value=txt;t.focus();t.select();
+        document.getElementById('icTxtX').onclick=closeModal;});}
+    if(navigator.clipboard&&navigator.clipboard.writeText)
+      navigator.clipboard.writeText(txt).then(function(){toast('Report copied — paste it anywhere');},fallback);
+    else fallback();});}
+function resetOfflineCache(){
+  if(!confirm('Clear the offline copy of the app and reload?\n\nYour photos and sorting are NOT touched — this only throws away the cached program files so a newly uploaded version is picked up.'))return;
+  var jobs=[];
+  if('serviceWorker' in navigator)
+    jobs.push(navigator.serviceWorker.getRegistrations().then(function(rs){
+      return Promise.all(rs.map(function(r){return r.unregister();}));}).catch(function(){}));
+  if(window.caches)
+    jobs.push(caches.keys().then(function(ks){
+      return Promise.all(ks.map(function(k){return caches.delete(k);}));}).catch(function(){}));
+  Promise.all(jobs).then(function(){
+    toast('Cleared — reloading');
+    setTimeout(function(){location.reload();},700);});}
 
 /* ---------- download helpers ---------- */
 function downloadBlob(name,blob){
@@ -2461,6 +2530,7 @@ window.PSAPI={state:function(){return state;},D:D,ph:ph,byId:byId,Ingest:Ingest,
   renderPhotoBlob:renderPhotoBlob,contentHash:contentHash,SCHEMA:SCHEMA,
   exportFolder:exportFolder,canWriteFolders:canWriteFolders,writeBlobChunks:writeBlobChunks,
   installChecks:installChecks,renderInstallCard:renderInstallCard,isStandalone:isStandalone,
+  browserInfo:browserInfo,installReportText:installReportText,resetOfflineCache:resetOfflineCache,
   hasInstallPrompt:function(){return !!deferredInstall;},
   handleImportText:handleImportText,syncTitlebar:syncTitlebar,renderDeskCard:renderDeskCard,
   EXPORT_CHUNK:function(){return EXPORT_CHUNK;}};
